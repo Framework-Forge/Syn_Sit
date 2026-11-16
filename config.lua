@@ -1,0 +1,5 @@
+-- Configuration moved without executing code from JSON:
+-- data/seats.json: models, areas, animation descriptions and catalogue.
+-- data/settings.json: controls, texts, camera and interaction settings.
+-- /synsitadmin edits and persists these files in game (administrator permission required).
+-- shared/bootstrap.lua loads them; this compatibility note is not a runtime config.
