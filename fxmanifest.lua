@@ -9,7 +9,7 @@
 fx_version 'cerulean'
 lua54 'yes'
 game 'gta5'
-version '1.0.3'
+version '1.0.5'
 repository 'https://github.com/Framework-Forge/Syn_Sit'
 
 dependencies {
