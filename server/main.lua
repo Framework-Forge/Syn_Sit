@@ -5,7 +5,8 @@ local serial,writing=0,false
 local requests,saves={},{}
 local function fail(code)return {ok=false,code=code}end
 local function admin(src)
- return src>0 and (IsPlayerAceAllowed(src,'synsit.admin') or IsPlayerAceAllowed(src,'command.synsitadmin'))
+ local hasAce = pr_lib.ace.isPlayerAceAllowed
+ return src > 0 and (hasAce(src, 'synsit.admin') or hasAce(src, 'command.synsitadmin') or hasAce(src, 'group.admin'))
 end
 local function validateCatalog(data)
  local ids={}
@@ -108,3 +109,15 @@ pr_lib.callback.register('synsit:save',function(src,payload)
  return result
 end)
 AddEventHandler('playerDropped',function()requests[source],saves[source]=nil,nil end)
+
+exports('CanOpenForgeBossPanel', function(source)
+    return GetInvokingResource() == 'forge-boss' and (admin(tonumber(source) or 0))
+end)
+
+pr_lib.addCommand('synsitadmin', {
+    help = 'Abrir a administração do Syn Sit',
+    access = 'admin', restricted = 'group.admin', ace = 'command.synsitadmin',
+    canAccess = admin, suggestionAccess = admin,
+}, function(source)
+    if admin(source) then TriggerClientEvent('synsit:client:openAdmin', source) end
+end)

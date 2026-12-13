@@ -2,6 +2,30 @@
 SynSitEditor = {}
 local E, t, stream = SynSitEditor, SynSitText, pr_lib.fivem.streaming
 local session, parentMenu, parentResource
+
+local classic = setmetatable({ world = function(fn, ...) return fn(...) end }, { __index = pr_lib })
+local bossContext
+local ui = setmetatable({}, { __index = function(_, key)
+    return bossContext and bossContext.active() and bossContext[key] or classic[key]
+end })
+
+exports('ForgeBossAdminContext', function(packet, publish)
+    if GetInvokingResource() ~= 'forge-boss' then return { error = 'no_permission' } end
+    if not bossContext then
+        local create = pr_lib.load('@forge-boss/context_adapter', nil, true)
+        bossContext = create('synsit', function() E.open() end)
+    end
+    return bossContext.handle(packet, publish)
+end)
+
+local function runMenu(fn)
+    if bossContext and bossContext.active() then return fn() end
+    CreateThread(fn)
+end
+local function hideClassicContext()
+    if not bossContext or not bossContext.active() then pr_lib.hideContext(false) end
+end
+
 local finishBind = pr_lib.addKeybind({
     name = 'synsit_finish_calibration',
     description = t('finish_bind'),
@@ -15,11 +39,15 @@ local root, listing, detail, positions, positionMenu, start, calibrate
 local function vec(p) return vector3(p.x, p.y, p.z) end
 local function point(p) return { x = p.x, y = p.y, z = p.z } end
 local function copy(v) return SynSitSchema.copy(v) end
-local function notify(key, kind, values) SynSit.notify(t(key, values), kind) end
+local function notify(key, kind, values)
+    local message = t(key, values)
+    if bossContext and bossContext.active() and bossContext.notify(message, kind) then return end
+    SynSit.notify(message, kind)
+end
 local function context(id, title, options, parent, onExit, resource)
-    pr_lib.registerContext({ id = id, title = title, menu = parent, menuResource = resource, searchPlaceholder = t(
+    ui.registerContext({ id = id, title = title, menu = parent, menuResource = resource, searchPlaceholder = t(
     'search_placeholder'), options = options, onExit = onExit, onBack = onExit })
-    pr_lib.showContext(id)
+    ui.showContext(id)
 end
 local function rpc(name, ...)
     local ok, result = pcall(pr_lib.callback.await, name, 15000, ...)
@@ -81,7 +109,7 @@ local function cleanup()
         if s.ghost then stream.deleteEntity(s.ghost) end
     end
     local menu = pr_lib.getOpenContextMenu and pr_lib.getOpenContextMenu()
-    if type(menu) == 'string' and menu:sub(1, 7) == 'synsit:' then pr_lib.hideContext(false) end
+    if type(menu) == 'string' and menu:sub(1, 7) == 'synsit:' then hideClassicContext() end
     SynSit.flush()
 end
 E.cleanup = cleanup
@@ -126,7 +154,7 @@ local function exemplar(row, s)
         notify('unavailable_model', 'error'); return
     end
     s.ghost = ghost; inspectName(ghost, row); s.gizmo = true
-    local result = pr_lib.gizmo.await(ghost, { title = t('ghost_title'), restoreOnCancel = true }); s.gizmo = false
+    local result = ui.world(pr_lib.gizmo.await, ghost, { title = t('ghost_title'), restoreOnCancel = true }); s.gizmo = false
     if s.active and result then return ghost end
 end
 local function pickProp(s)
@@ -134,7 +162,7 @@ local function pickProp(s)
     if laser.isActive() then
         notify('laser_busy', 'error'); return
     end
-    pr_lib.hideContext(false)
+    hideClassicContext()
     s.laser = laser.start({ distance = 30 }) == true
     local result
     while s.active and s.laser and laser.isActive() do
@@ -220,7 +248,7 @@ local function placePreview(p, h, a, s, title)
             if IsDisabledControlJustReleased(0, 200) then pr_lib.gizmo.cancel('escape') end
         end
     end)
-    local result, cancelled = pr_lib.gizmo.await(anchor, { title = title, restoreOnCancel = false, onUpdate = follow })
+    local result, cancelled = ui.world(pr_lib.gizmo.await, anchor, { title = title, restoreOnCancel = false, onUpdate = follow })
     waiting = false; s.gizmo = false
     pr_lib.hideTextUI(); s.textUI = false
     clearPreview(s)
@@ -231,7 +259,7 @@ local function returnRecord(kind, id)
     root()
 end
 local function wizard(kind, row, batches, entity, revision, s)
-    pr_lib.hideContext(false)
+    hideClassicContext()
     local saved, confirmed, discarded, totalSelected = nil, 0, 0, 0
     for _, batch in ipairs(batches) do for _, choice in ipairs(batch.choices) do if batch.selected[choice.key] then totalSelected =
                 totalSelected + 1 end end end
@@ -330,7 +358,7 @@ calibrate = function(kind, row, slot, entity, revision, s, only, newSlot)
         local count = 0; for _ in pairs(selected) do count = count + 1 end
         local options = {
             { title = t('start_positioning', { count = count }), icon = 'play-fill', disabled = count == 0,                                                     onSelect = function()
-                CreateThread(function() wizard(kind, row, { { slot = slot, choices = list, selected = selected, newSlot = newSlot } },
+                runMenu(function() wizard(kind, row, { { slot = slot, choices = list, selected = selected, newSlot = newSlot } },
                         entity, revision, s) end) end },
             { title = t('select_all'),                    icon = 'check-all', onSelect = function()
                 for _, a in ipairs(list) do selected[a.key] = true end; show(page)
@@ -355,7 +383,7 @@ calibrate = function(kind, row, slot, entity, revision, s, only, newSlot)
     show(1)
 end
 start = function(kind, existing, slot, method, only, mode)
-    CreateThread(function()
+    runMenu(function()
         local s = begin(); if not s then return end
         local revision = SynSit.revision
         local row = existing and copy(existing) or
@@ -366,7 +394,7 @@ start = function(kind, existing, slot, method, only, mode)
             local entity
             if kind == 'models' then
                 if method == 'laser' then
-                    entity = pickProp(s); if not entity then return end
+                    entity = ui.world(pickProp, s); if not entity then return end
                     local model = GetEntityModel(entity)
                     if existing and (model & 0xFFFFFFFF) ~= ((tonumber(row.objName) or joaat(row.objName)) & 0xFFFFFFFF) then
                         notify('wrong_model', 'error'); return
@@ -374,7 +402,7 @@ start = function(kind, existing, slot, method, only, mode)
                     row.objName = model; inspectName(entity, row)
                 else
                     if not existing then
-                        local input = pr_lib.inputDialog(t('prop_name'),
+                        local input = ui.inputDialog(t('prop_name'),
                             { { type = 'input', label = t('model_name'), required = true } }); if not input then return end; row.objName =
                         tonumber(input[1]) or input[1]
                     end
@@ -382,15 +410,18 @@ start = function(kind, existing, slot, method, only, mode)
                 end
                 row.coords, row.radius = nil, nil
             elseif method == 'poly' then
-                local p = promise.new(); s.poly = true
-                local started = pr_lib.devtools.createPolyzone(
-                { freezePlayer = true, wallHeight = 2, onCancel = function() p:resolve(false) end },
-                    function(points, bounds) p:resolve(points and
-                        { points = points, thickness = bounds and bounds.thickness or 2 } or false) end)
-                if started == false then
-                    s.poly = false; return
-                end
-                local zone = Citizen.Await(p); s.poly = false; if not s.active or not zone then return end
+                local zone = ui.world(function()
+                    local p = promise.new(); s.poly = true
+                    local started = pr_lib.devtools.createPolyzone(
+                    { freezePlayer = true, wallHeight = 2, onCancel = function() p:resolve(false) end },
+                        function(points, bounds) p:resolve(points and
+                            { points = points, thickness = bounds and bounds.thickness or 2 } or false) end)
+                    if started == false then
+                        s.poly = false; return
+                    end
+                    local value = Citizen.Await(p); s.poly = false; return value
+                end)
+                if not s.active or not zone then return end
                 row.points = {}; for i, v in ipairs(zone.points) do row.points[i] = point(v) end; row.thickness = zone
                 .thickness; row.radius = nil
                 local x, y, z = 0, 0, 0; for _, v in ipairs(row.points) do
@@ -413,7 +444,7 @@ start = function(kind, existing, slot, method, only, mode)
                 local fields = { { type = 'input', label = t('config_name'), default = row.label, required = true } }
                 if kind == 'areas' and not row.points then fields[#fields + 1] = { type = 'number', label = t('radius'), default =
                     row.radius, min = .25, max = 10, precision = 2, required = true } end
-                local input = pr_lib.inputDialog(t('seat'), fields)
+                local input = ui.inputDialog(t('seat'), fields)
                 if not s.active or not input then return end; row.label = input[1]; if #fields > 1 then row.radius =
                     input[2] end
             end
@@ -427,7 +458,7 @@ start = function(kind, existing, slot, method, only, mode)
                 if #batches == 0 then
                     notify('no_dictionary_animations', 'error'); return
                 end
-                CreateThread(function() wizard(kind, row, batches, entity, revision, s) end)
+                runMenu(function() wizard(kind, row, batches, entity, revision, s) end)
             else
                 calibrate(kind, row, slot, entity, revision, s, only, mode == 'add')
             end
@@ -440,7 +471,7 @@ start = function(kind, existing, slot, method, only, mode)
 end
 E.start = start
 local function confirm(key, name, help)
-    return pr_lib.alertDialog({ header = t(key, { name = name }), content = t(help), cancel = true }) == 'confirm'
+    return ui.alertDialog({ header = t(key, { name = name }), content = t(help), cancel = true }) == 'confirm'
 end
 local function teleport(row, slot)
     if InUse or session or IsPedInAnyVehicle(PlayerPedId(), false) then
@@ -455,7 +486,7 @@ local function teleport(row, slot)
     stream.setEntityTransform(PlayerPedId(), p, group(row, slot or 1)[1].Heading); notify('teleported', 'success')
 end
 local function editMarker(kind, record, slot, method, revision)
-    CreateThread(function()
+    runMenu(function()
         if revision ~= SynSit.revision then
             notify('changed', 'error'); return returnRecord(kind, record.id)
         end
@@ -468,11 +499,11 @@ local function editMarker(kind, record, slot, method, revision)
                 local current = SynSit.interactionOffset(row, slot); local fields = {}
                 for i, axis in ipairs({ 'x', 'y', 'z' }) do fields[i] = { type = 'number', label = t(({ 'offset_x', 'offset_y', 'offset_z' })
                     [i]), default = current[axis], min = -100, max = 100, precision = 3, required = true } end
-                local result = pr_lib.inputDialog(t('marker_manual'), fields)
+                local result = ui.inputDialog(t('marker_manual'), fields)
                 if not result or not s.active then return end
                 offset = { x = result[1], y = result[2], z = result[3] }
             elseif method == 'gizmo' then
-                pr_lib.hideContext(false)
+                hideClassicContext()
                 local entity = kind == 'models' and exemplar(row, s) or nil
                 if not s.active or (kind == 'models' and not entity) then return end
                 local p = SynSit.interactionPoint(row, slot, entity)
@@ -483,7 +514,7 @@ local function editMarker(kind, record, slot, method, revision)
                     stream.deleteEntity(anchor); return
                 end
                 s.anchor = anchor; s.gizmo = true
-                local result = pr_lib.gizmo.await(anchor, { title = t('marker_gizmo_help'), restoreOnCancel = false }); s.gizmo = false
+                local result = ui.world(pr_lib.gizmo.await, anchor, { title = t('marker_gizmo_help'), restoreOnCancel = false }); s.gizmo = false
                 if not result or not s.active then return end
                 local target = vec(result.coords)
                 local relative = entity and GetOffsetFromEntityGivenWorldCoords(entity, target.x, target.y, target.z) or
@@ -518,7 +549,7 @@ positionMenu = function(kind, record, slot)
             title = t('rename'),
             icon = 'pencil',
             onSelect = function()
-                local input = pr_lib.inputDialog(t('rename'),
+                local input = ui.inputDialog(t('rename'),
                     { { type = 'input', label = t('name'), default = SynSit.slotTitle(row, slot), required = true } })
                 if input then
                     if not row.multiSeat then
@@ -564,7 +595,7 @@ positionMenu = function(kind, record, slot)
                                     'noExitCollision', 'exactPlacement' }
                                 for i, k in ipairs(flags) do fields[#fields + 1] = { type = 'checkbox', label = t(({ 'sitting', 'skip_exit', 'dynamic', 'walk', 'no_collision', 'exact' })
                                     [i]), checked = a[k] == true } end
-                                local input = pr_lib.inputDialog(t('parameter_title'), fields)
+                                local input = ui.inputDialog(t('parameter_title'), fields)
                                 if input then
                                     local changed = copy(a); changed.title = input[1]
                                     for i, k in ipairs(numbers) do changed[k] = input[i + 1] end; for i, k in ipairs(flags) do changed[k] =
@@ -632,7 +663,7 @@ detail = function(kind, record)
             title = t('rename'),
             icon = 'pencil',
             onSelect = function()
-                local input = pr_lib.inputDialog(t('rename'),
+                local input = ui.inputDialog(t('rename'),
                     { { type = 'input', label = t('name'), default = row.label, required = true } })
                 if input then
                     row.label = input[1]; if save(kind, row, row.id, revision) then returnRecord(kind, row.id) end
@@ -654,7 +685,7 @@ detail = function(kind, record)
                 title = t('change_radius'),
                 icon = 'circle',
                 onSelect = function()
-                    local input = pr_lib.inputDialog(t('change_radius'),
+                    local input = ui.inputDialog(t('change_radius'),
                         { { type = 'number', label = t('radius'), default = row.radius, min = .25, max = 10, precision = 2, required = true } })
                     if input then
                         row.radius = input[1]; if save(kind, row, row.id, revision) then returnRecord(kind, row.id) end
@@ -697,7 +728,7 @@ listing = function(kind, page, query)
         title = t('search'),
         icon = 'search',
         onSelect = function()
-            local input = pr_lib.inputDialog(t('search'), { { type = 'input', label = t('search_field'), default = query } }); if input then
+            local input = ui.inputDialog(t('search'), { { type = 'input', label = t('search_field'), default = query } }); if input then
                 listing(kind, 1, input[1] or '') end
         end
     }
@@ -745,7 +776,7 @@ settingsCategory = function(category)
                 2 or 0 }
                 if def.kind == 'checkbox' then field.required = nil end
                 if def.kind == 'select' then field.options = { { value = 'target', label = 'Target' }, { value = 'interact', label = 'Interact' } } end
-                local input = pr_lib.inputDialog(t('settings_category.' .. category.id), { field })
+                local input = ui.inputDialog(t('settings_category.' .. category.id), { field })
                 if input then
                     values[key] = input[1]; if save('settings', values, nil, revision) then settingsCategory(category) end
                 end
@@ -760,7 +791,7 @@ settingsCategory = function(category)
                 local values, rows = copy(SynSit.settings), {}
                 for i, k in ipairs({ 'x', 'y', 'z', 'w' }) do rows[i] = { type = 'number', label = t(({ 'red', 'green', 'blue', 'opacity' })
                     [i]), default = values.DebugMarkerColor[k], min = 0, max = 255, required = true } end
-                local input = pr_lib.inputDialog(t('color_title'), rows)
+                local input = ui.inputDialog(t('color_title'), rows)
                 if input then
                     for i, k in ipairs({ 'x', 'y', 'z', 'w' }) do values.DebugMarkerColor[k] = input[i] end; if save('settings', values, nil, revision) then
                         settingsCategory(category) end
@@ -780,7 +811,7 @@ local function settingsMenu()
     context('synsit:settings', t('settings'), options, 'synsit:root')
 end
 root = function()
-    CreateThread(function()
+    runMenu(function()
         if session then return end
         local result = rpc('synsit:admin'); if not result or not result.ok then
             if result then notify('forbidden', 'error') end; return
@@ -808,7 +839,15 @@ function E.open(menu, resource)
     parentMenu = menu; parentResource = menu and (resource or GetInvokingResource()) or nil; root(); return true
 end
 
-exports('OpenAdminMenu', E.open)
-RegisterCommand('synsitadmin', function() E.open() end, false)
+exports('OpenAdminMenu', function(...)
+    if bossContext and bossContext.active() then return false end
+    return E.open(...)
+end)
+RegisterNetEvent('synsit:client:openAdmin', function()
+    if source == 65535 and not (bossContext and bossContext.active()) then E.open() end
+end)
+AddEventHandler('onClientResourceStop', function(name)
+    if name == 'forge-boss' and bossContext and bossContext.active() then cleanup() end
+end)
 AddEventHandler('onResourceStop', function(name) if name == GetCurrentResourceName() then cleanup() end end)
 for _, event in ipairs({ 'QBCore:Client:OnPlayerUnload', 'esx:onPlayerLogout' }) do RegisterNetEvent(event, cleanup) end
