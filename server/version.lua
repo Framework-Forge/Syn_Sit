@@ -1,3 +1,4 @@
+-- Release Forge: 1.0.8
 local REPO_OWNER = "Framework-Forge"
 local REPO_NAME = "Syn_Sit"
 local VERSION_CHECK = true
